@@ -1914,7 +1914,7 @@ function effGoal(){return isLegacyGoal(state.goal)?null:state.goal;}
 function fmtGoalValue(type,value){if(type==='premium')return Number(value||0).toLocaleString('ko-KR')+'원';var L=GOAL_LABELS[type];return (value||0)+(L?L.unit:'');}
 var CODE_CHARS='ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 var fbPromise=null,db=null,root=null,unsubs=[],noticeTimer=null;
-var state={view:'loading',team:null,members:[],results:{},goal:null,isLeader:false,error:null,notice:null,mode:'create',goalOpen:false,goalType:'contracts',leaveConfirm:false,menuOpen:false,busy:false,_resultKey:''};
+var state={view:'loading',team:null,members:[],results:{},goal:null,isLeader:false,error:null,notice:null,mode:'create',goalOpen:false,goalType:'contracts',leaveConfirm:false,menuOpen:false,tab:'dash',events:[],calMonth:'',evDay:'',evFormOpen:false,busy:false,_resultKey:''};
 var savedInputs={};
 
 function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
@@ -1955,11 +1955,11 @@ function serverTs(){return firebase.firestore.FieldValue.serverTimestamp();}
 function setNotice(msg){state.notice=msg;if(noticeTimer)clearTimeout(noticeTimer);noticeTimer=setTimeout(function(){state.notice=null;render();},2500);}
 function setError(msg){state.error=msg;}
 
-function captureInputs(){savedInputs={};['tm-myname','tm-teamname','tm-code','tm-goaltarget','tm-myresult'].forEach(function(id){var el=$(id);if(el)savedInputs[id]=el.value;});}
+function captureInputs(){savedInputs={};['tm-myname','tm-teamname','tm-code','tm-goaltarget','tm-myresult','tm-ev-time','tm-ev-customer','tm-ev-memo'].forEach(function(id){var el=$(id);if(el)savedInputs[id]=el.value;});}
 function restoreInputs(){Object.keys(savedInputs).forEach(function(id){var el=$(id);if(el&&document.activeElement!==el)el.value=savedInputs[id];});}
 
 function detach(){unsubs.forEach(function(u){try{u();}catch(e){}});unsubs=[];}
-function handleTeamGone(msg){clearIdentity();detach();state.team=null;state.members=[];state.results={};state.goal=null;state.isLeader=false;state.view='join';setError(msg);render();}
+function handleTeamGone(msg){clearIdentity();detach();state.team=null;state.members=[];state.results={};state.goal=null;state.events=[];state.tab='dash';state.isLeader=false;state.view='join';setError(msg);render();}
 function attach(teamId,memberId){
   detach();
   var teamRef=db.collection('teams').doc(teamId);
@@ -1978,6 +1978,10 @@ function attach(teamId,memberId){
   },function(){}));
   unsubs.push(db.collection('teamGoals').doc(teamId).onSnapshot(function(doc){
     state.goal=doc.exists?{type:doc.data().type,target:doc.data().target,month:doc.data().month}:null;
+    if(state.view==='dash')render();
+  },function(){}));
+  unsubs.push(db.collection('teamEvents').where('teamId','==',teamId).limit(200).onSnapshot(function(snap){
+    state.events=snap.docs.map(function(doc){var v=doc.data();return {id:doc.id,date:v.date||'',time:v.time||'',customer:v.customer||'',memo:v.memo||'',memberId:v.memberId||'',memberName:v.memberName||''};});
     if(state.view==='dash')render();
   },function(){}));
 }
@@ -2084,12 +2088,13 @@ function leave(){
   var id=readIdentity();if(!id)return;
   state.busy=true;render();
   var teamId=id.teamId;var memberId=id.memberId;var isLeader=state.isLeader;
-  function done(){clearIdentity();detach();state.team=null;state.members=[];state.results={};state.goal=null;state.isLeader=false;state.view='join';state.leaveConfirm=false;state.menuOpen=false;state.busy=false;setNotice('팀에서 나왔습니다.');render();}
+  function done(){clearIdentity();detach();state.team=null;state.members=[];state.results={};state.goal=null;state.events=[];state.tab='dash';state.isLeader=false;state.view='join';state.leaveConfirm=false;state.menuOpen=false;state.busy=false;setNotice('팀에서 나왔습니다.');render();}
   if(isLeader){
     Promise.all([
       db.collection('teamMembers').where('teamId','==',teamId).limit(100).get(),
       db.collection('teamBaselines').where('teamId','==',teamId).limit(100).get(),
-      db.collection('teamResults').where('teamId','==',teamId).limit(100).get()
+      db.collection('teamResults').where('teamId','==',teamId).limit(100).get(),
+      db.collection('teamEvents').where('teamId','==',teamId).limit(200).get()
     ]).then(function(res){
       var batch=db.batch();
       batch.delete(db.collection('teams').doc(teamId));
@@ -2130,6 +2135,106 @@ function myResultValue(){
   var r=state.results[id.memberId];if(!r||r.month!==goal.month)return 0;
   return r[goal.type]||0;
 }
+function fmtMoney(n){return Number(n||0).toLocaleString('ko-KR')+'원';}
+function monthLabelOf(mk){var p=(mk||'').split('-');return p.length===2?Number(p[1])+'월':'';}
+function pad2(n){return (n<10?'0':'')+n;}
+function shiftMonth(ym,delta){
+  var p=ym.split('-');var y=+p[0],m=+p[1]-1+delta;
+  y+=Math.floor(m/12);m=((m%12)+12)%12;
+  return y+'-'+pad2(m+1);
+}
+function calDays(ym){
+  var p=ym.split('-');var y=+p[0],m=+p[1]-1;
+  var first=new Date(y,m,1);var startDay=first.getDay();
+  var lastDate=new Date(y,m+1,0).getDate();
+  var days=[];for(var i=0;i<startDay;i++)days.push(null);
+  for(var d=1;d<=lastDate;d++)days.push(d);
+  return days;
+}
+function reportHtml(){
+  var goal=effGoal();var mk=goal?goal.month:monthKey();
+  var scored=scoredMembers();
+  var teamPct=goal&&scored.length?scored.reduce(function(s,m){return s+m.pct;},0)/scored.length:0;
+  var totals={contracts:0,premium:0,consults:0};
+  Object.keys(state.results).forEach(function(id){var r=state.results[id];if(!r||r.month!==mk)return;totals.contracts+=r.contracts||0;totals.premium+=r.premium||0;totals.consults+=r.consults||0;});
+  var doneCount=goal?scored.filter(function(m){return m.pct>=100;}).length:0;
+  var h='<h3 style="margin-top:32px;font-size:20px;font-weight:800">월말 리포트 · '+esc(monthLabelOf(mk))+'</h3>';
+  h+='<p class="tm-hint">이번 달 실적을 정리한 리포트입니다. 팀원들이 직접 입력한 수치 기준입니다.</p>';
+  if(goal){
+    h+='<div class="tm-card"><p style="font-size:13px;font-weight:700;color:#cdcdcd">'+esc(monthLabelOf(mk))+' 목표 · '+esc(GOAL_LABELS[goal.type].label)+'</p><p style="margin-top:4px;font-size:20px;font-weight:800">'+esc(fmtGoalValue(goal.type,goal.target))+'</p><div style="display:flex;align-items:baseline;gap:8px;margin-top:12px"><span style="font-size:34px;line-height:1;font-weight:800">'+Math.round(teamPct)+'<span style="font-size:18px">%</span></span><span style="font-size:13px;font-weight:600;color:#cdcdcd">팀 전체 달성률 · 목표 달성 '+doneCount+'명 / '+scored.length+'명</span></div><div class="tm-bar" style="margin-top:12px"><div style="width:'+Math.min(100,Math.max(0,teamPct))+'%"></div></div></div>';
+  }else{
+    h+='<p style="margin-top:20px;border-radius:16px;background:#161616;padding:20px;font-size:15px;line-height:1.6;font-weight:600">아직 이번 달 목표가 없습니다. 팀장이 목표를 정하면 달성률 리포트가 여기에 표시됩니다.</p>';
+  }
+  h+='<div class="tm-card"><p style="font-size:16px;font-weight:800">팀 전체 실적 합계 ('+esc(monthLabelOf(mk))+')</p>';
+  h+='<p style="margin-top:10px;font-size:15px;font-weight:700">신규 계약 '+totals.contracts+'건</p>';
+  h+='<p style="margin-top:6px;font-size:15px;font-weight:700">월 보험료 실적 '+fmtMoney(totals.premium)+'</p>';
+  h+='<p style="margin-top:6px;font-size:15px;font-weight:700">상담 '+totals.consults+'건</p></div>';
+  h+='<h3 style="margin-top:32px;font-size:18px;font-weight:800">팀원별 달성률</h3><ol class="tm-rank">';
+  scored.forEach(function(m,i){
+    h+='<li><div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:18px;font-weight:800;color:#ffdb00">'+(i+1)+'</span><span style="font-size:17px;font-weight:800">'+esc(m.name)+'</span>';
+    if(m.role==='leader')h+='<span class="tm-badge">팀장</span>';
+    if(m.isMe)h+='<span class="tm-badge me">나</span>';
+    if(goal)h+='<span style="margin-left:auto;font-size:17px;font-weight:800">'+Math.round(m.pct)+'%</span>';
+    h+='</div>';
+    if(goal){h+='<div class="tm-bar" style="margin-top:12px"><div style="width:'+Math.min(100,Math.max(0,m.pct))+'%"></div></div><p style="margin-top:8px;font-size:13px;font-weight:600;color:#cdcdcd">'+esc(GOAL_LABELS[goal.type].label)+' '+esc(fmtGoalValue(goal.type,m.value))+' / '+esc(fmtGoalValue(goal.type,goal.target))+(m.value>=goal.target?' · 목표 달성':'')+'</p>';}
+    h+='</li>';
+  });
+  h+='</ol>';
+  return h;
+}
+function calendarHtml(){
+  if(!state.calMonth)state.calMonth=monthKey();
+  var ym=state.calMonth;var p=ym.split('-');var y=+p[0],mo=+p[1];
+  var evs={};state.events.forEach(function(ev){if((ev.date||'').slice(0,7)===ym){(evs[ev.date]=evs[ev.date]||[]).push(ev);}});
+  var h='<h3 style="margin-top:32px;font-size:20px;font-weight:800">상담 일정</h3>';
+  h+='<p class="tm-hint">팀원끼리 공유하는 상담 일정입니다. 날짜를 누르면 일정을 추가할 수 있습니다.</p>';
+  h+='<div style="display:flex;align-items:center;justify-content:space-between;margin-top:20px"><button type="button" class="tm-chipbtn d" data-act="cal-prev" aria-label="이전 달">‹ 이전</button><span style="font-size:18px;font-weight:800">'+y+'년 '+mo+'월</span><button type="button" class="tm-chipbtn d" data-act="cal-next" aria-label="다음 달">다음 ›</button></div>';
+  h+='<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:16px;text-align:center;font-size:12px;font-weight:700;color:#cdcdcd"><span>일</span><span>월</span><span>화</span><span>수</span><span>목</span><span>금</span><span>토</span></div>';
+  h+='<div style="display:grid;grid-template-columns:repeat(7,1fr);gap:4px;margin-top:4px">';
+  calDays(ym).forEach(function(d){
+    if(d===null){h+='<span></span>';return;}
+    var ds=ym+'-'+pad2(d);var n=(evs[ds]||[]).length;
+    h+='<button type="button" data-act="cal-day" data-date="'+ds+'" aria-label="'+ds+' 상담 일정'+(n?' '+n+'건':'')+'" style="min-height:48px;border:0;border-radius:12px;background:'+(state.evDay===ds?'#ffdb00':'#161616')+';color:'+(state.evDay===ds?'#000':'#fff')+';font-size:14px;font-weight:800;cursor:pointer">'+d+(n?'<span style="display:block;font-size:10px;font-weight:700;color:'+(state.evDay===ds?'#000':'#ffdb00')+'">'+n+'건</span>':'')+'</button>';
+  });
+  h+='</div>';
+  if(state.evDay){
+    var dayEvs=(evs[state.evDay]||[]).slice().sort(function(a,b){return (a.time||'').localeCompare(b.time||'');});
+    var id=readIdentity();
+    h+='<div class="tm-card"><p style="font-size:16px;font-weight:800">'+esc(state.evDay)+' 상담 일정</p>';
+    if(!dayEvs.length)h+='<p class="tm-hint">이 날 일정이 아직 없습니다.</p>';
+    dayEvs.forEach(function(ev){
+      h+='<div style="margin-top:12px;border-radius:12px;background:#262626;padding:12px 14px"><div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:15px;font-weight:800">'+esc(ev.time||'시간 미정')+'</span><span style="font-size:15px;font-weight:800">'+esc(ev.customer)+'</span><span style="margin-left:auto;font-size:12px;font-weight:600;color:#cdcdcd">'+esc(ev.memberName||'')+'</span></div>';
+      if(ev.memo)h+='<p style="margin-top:6px;font-size:13px;font-weight:500;color:#cdcdcd">'+esc(ev.memo)+'</p>';
+      if(id&&(ev.memberId===id.memberId||state.isLeader))h+='<button type="button" class="tm-link" style="margin-top:8px" data-act="event-del" data-id="'+esc(ev.id)+'">삭제</button>';
+      h+='</div>';
+    });
+    if(!state.evFormOpen){h+='<button type="button" class="tm-btn" data-act="event-open">이 날 일정 추가하기</button>';}
+    else{
+      h+='<label class="tm-label" for="tm-ev-time">시간</label><input id="tm-ev-time" class="tm-input" type="time" autocomplete="off">';
+      h+='<label class="tm-label" for="tm-ev-customer">고객 이름</label><input id="tm-ev-customer" class="tm-input" placeholder="예: 김철수" autocomplete="off">';
+      h+='<label class="tm-label" for="tm-ev-memo">메모</label><input id="tm-ev-memo" class="tm-input" placeholder="예: 종신보험 상담" autocomplete="off">';
+      h+='<div style="display:flex;gap:8px;margin-top:20px"><button type="button" class="tm-btn" style="margin-top:0;flex:1" data-act="event-save" '+(state.busy?'disabled':'')+'>'+(state.busy?'저장 중입니다':'일정 저장')+'</button><button type="button" class="tm-btn tm-btn-dark" style="margin-top:0;flex:1" data-act="event-cancel">취소</button></div>';
+    }
+    h+='</div>';
+  }
+  return h;
+}
+function submitEvent(){
+  var id=readIdentity();if(!id||!state.evDay)return;
+  var cEl=$('tm-ev-customer');var customer=cEl?cEl.value.trim():'';
+  if(!customer){setError('고객 이름을 입력해 주세요.');render();return;}
+  var tEl=$('tm-ev-time');var mEl=$('tm-ev-memo');
+  state.busy=true;setError(null);render();
+  db.collection('teamEvents').add({teamId:id.teamId,date:state.evDay,time:tEl?tEl.value:'',customer:customer,memo:mEl?mEl.value.trim():'',memberId:id.memberId,memberName:id.name||'',createdAt:serverTs()}).then(function(){
+    state.busy=false;state.evFormOpen=false;setNotice('상담 일정을 저장했습니다.');render();
+  }).catch(function(){state.busy=false;setError('일정을 저장하지 못했습니다. 다시 시도해 주세요.');render();});
+}
+function deleteEvent(evId){
+  if(!evId)return;
+  state.busy=true;render();
+  db.collection('teamEvents').doc(evId).delete().then(function(){state.busy=false;setNotice('일정을 삭제했습니다.');render();}).catch(function(){state.busy=false;setError('일정을 삭제하지 못했습니다.');render();});
+}
+
 function render(){
   if(!root)return;
   captureInputs();
@@ -2174,6 +2279,14 @@ function render(){
     }
     h+='</div></div>';
     if(state.menuOpen)h+='<button type="button" class="tm-menu-backdrop" data-act="menu-close" aria-label="메뉴 닫기" tabindex="-1"></button>';
+    h+='<div class="tm-tabs" role="tablist" aria-label="팀원활동 보기 선택" style="margin-top:20px">';
+    h+='<button type="button" role="tab" aria-selected="'+(state.tab==='dash')+'" class="tm-tab'+(state.tab==='dash'?' on':'')+'" data-act="tab-dash">현황</button>';
+    h+='<button type="button" role="tab" aria-selected="'+(state.tab==='report')+'" class="tm-tab'+(state.tab==='report'?' on':'')+'" data-act="tab-report">월말 리포트</button>';
+    h+='<button type="button" role="tab" aria-selected="'+(state.tab==='calendar')+'" class="tm-tab'+(state.tab==='calendar'?' on':'')+'" data-act="tab-calendar">상담 일정</button>';
+    h+='</div>';
+    if(state.tab==='report'){h+=reportHtml();}
+    else if(state.tab==='calendar'){h+=calendarHtml();}
+    else{
     if(goal){
       h+='<div style="margin-top:32px"><div style="display:flex;align-items:flex-end;justify-content:space-between;gap:12px"><div><p style="font-size:13px;font-weight:700;color:#cdcdcd">'+esc(monthLabel)+'</p><p style="margin-top:4px;font-size:20px;font-weight:800">'+esc(GOAL_LABELS[goal.type].label)+' '+esc(fmtGoalValue(goal.type,goal.target))+'</p></div><p style="font-size:34px;line-height:1;font-weight:800">'+Math.round(teamPct)+'<span style="font-size:18px">%</span></p></div>';
       h+='<p style="margin-top:4px;font-size:13px;font-weight:600;color:#cdcdcd">팀 전체 달성률</p><div class="tm-bar" style="margin-top:12px"><div style="width:'+Math.min(100,Math.max(0,teamPct))+'%"></div></div></div>';
@@ -2221,6 +2334,7 @@ function render(){
     }else{
       h+='<div class="tm-card" style="margin-top:40px"><p style="font-size:15px;line-height:1.6;font-weight:600">'+(state.isLeader?'팀장이 나가면 팀이 없어지고 팀원들도 더 이상 볼 수 없습니다. 정말 나가시겠습니까?':'팀에서 나가면 팀 현황을 더 이상 볼 수 없습니다. 정말 나가시겠습니까?')+'</p><div style="display:flex;gap:8px;margin-top:16px"><button type="button" class="tm-btn" style="margin-top:0;flex:1" data-act="leave-confirm" '+(state.busy?'disabled':'')+'>나가기</button><button type="button" class="tm-btn tm-btn-dark" style="margin-top:0;flex:1" data-act="leave-cancel">취소</button></div></div>';
     }
+    }
   }
   h+='<footer class="tm-foot">© 2026 더써밋 석훈</footer></div>';
   root.innerHTML=h;
@@ -2247,6 +2361,16 @@ function onRootClick(e){
   else if(act==='refresh'){setNotice('새로고침했습니다.');render();}
   else if(act==='menu-toggle'){state.menuOpen=!state.menuOpen;render();}
   else if(act==='menu-close'){state.menuOpen=false;render();}
+  else if(act==='tab-dash'){state.tab='dash';render();}
+  else if(act==='tab-report'){state.tab='report';render();}
+  else if(act==='tab-calendar'){state.tab='calendar';if(!state.calMonth)state.calMonth=monthKey();render();}
+  else if(act==='cal-prev'){state.calMonth=shiftMonth(state.calMonth||monthKey(),-1);state.evDay='';state.evFormOpen=false;render();}
+  else if(act==='cal-next'){state.calMonth=shiftMonth(state.calMonth||monthKey(),1);state.evDay='';state.evFormOpen=false;render();}
+  else if(act==='cal-day'){state.evDay=t.getAttribute('data-date');state.evFormOpen=false;render();}
+  else if(act==='event-open'){state.evFormOpen=true;render();}
+  else if(act==='event-save'){submitEvent();}
+  else if(act==='event-cancel'){state.evFormOpen=false;render();}
+  else if(act==='event-del'){deleteEvent(t.getAttribute('data-id'));}
   else if(act==='leave'){state.leaveConfirm=true;render();}
   else if(act==='leave-confirm'){leave();}
   else if(act==='leave-cancel'){state.leaveConfirm=false;render();}
@@ -2260,7 +2384,7 @@ function onRootKey(e){
   var t=e.target;
   if(!t||t.tagName!=='INPUT')return;
   e.preventDefault();
-  if(t.id==='tm-goaltarget')submitGoal();else if(t.id==='tm-myresult')submitResult();else submitJoinOrCreate();
+  if(t.id==='tm-goaltarget')submitGoal();else if(t.id==='tm-myresult')submitResult();else if(t.id==='tm-ev-time'||t.id==='tm-ev-customer'||t.id==='tm-ev-memo')submitEvent();else submitJoinOrCreate();
 }
 function open(){
   if(root)return;
@@ -2269,7 +2393,7 @@ function open(){
   root.addEventListener('click',onRootClick);
   root.addEventListener('keydown',onRootKey);
   document.addEventListener('keydown',onDocKey);
-  state.view='loading';state.error=null;state.notice=null;state.goalOpen=false;state.leaveConfirm=false;state.menuOpen=false;
+  state.view='loading';state.error=null;state.notice=null;state.goalOpen=false;state.leaveConfirm=false;state.menuOpen=false;state.tab='dash';state.events=[];state.calMonth='';state.evDay='';state.evFormOpen=false;
   render();
   loadFirebase().then(function(){
     var id=readIdentity();
@@ -2540,6 +2664,884 @@ function onChange(){ if(MQ.matches)activate(); else deactivate(); }
 if(MQ.addEventListener)MQ.addEventListener('change',onChange);
 else if(MQ.addListener)MQ.addListener(onChange);
 onChange();
+})();
+</script>
+
+
+<style id="summit-customers-css">
+#cu-root{position:fixed;inset:0;z-index:9999;background:#000;color:#fff;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.cu-ta{min-height:88px;padding:14px 16px;line-height:1.5;resize:vertical}
+.cu-item{margin-top:12px;border-radius:16px;background:#161616;padding:20px}
+.cu-head{display:flex;width:100%;align-items:center;gap:8px;border:0;border-radius:12px;background:transparent;color:#fff;padding:0;text-align:left;cursor:pointer}
+.cu-head-name{font-size:18px;font-weight:800}
+.cu-head-arrow{margin-left:auto;font-size:13px;font-weight:800;color:#8a8a8a;flex:none}
+.cu-badge{display:inline-block;border-radius:999px;background:#383838;color:#fff;padding:2px 10px;font-size:11px;font-weight:800;white-space:nowrap}
+.cu-badge.done{background:#ffdb00;color:#000}
+.cu-badge.db{background:#0058a3;color:#fff}
+.cu-badge.flag{background:#262626;color:#ffdb00}
+.cu-meta{margin-top:8px;font-size:13px;line-height:1.7;font-weight:600;color:#cdcdcd}
+.cu-due{font-size:13px;font-weight:800;color:#ffdb00}
+.cu-due.over{color:#ff6b6b}
+.cu-actions{display:flex;flex-wrap:wrap;gap:12px;margin-top:12px}
+.cu-mini{border:0;background:none;color:#cdcdcd;font-size:13px;font-weight:700;text-decoration:underline;text-underline-offset:3px;cursor:pointer;padding:0}
+.cu-expand{margin-top:16px;border-top:1px solid #262626;padding-top:16px}
+.cu-call{display:inline-flex;align-items:center;justify-content:center;min-height:48px;border:0;border-radius:999px;background:#fff;color:#000;padding:0 22px;font-size:15px;font-weight:800;text-decoration:none;cursor:pointer}
+.cu-check{display:inline-flex;align-items:center;gap:6px;min-height:44px;border:1px solid #555;border-radius:999px;background:transparent;color:#cdcdcd;padding:0 16px;font-size:14px;font-weight:800;cursor:pointer}
+.cu-check.on{background:#ffdb00;border-color:#ffdb00;color:#000}
+.cu-status-box{margin-top:12px;border-radius:16px;background:#262626;padding:16px}
+.cu-status-opt{display:block;width:100%;min-height:48px;border:0;border-radius:12px;background:transparent;color:#fff;padding:0 16px;font-size:15px;font-weight:700;text-align:left;cursor:pointer}
+.cu-status-opt.on{background:#fff;color:#000}
+.cu-status-opt:active{opacity:.7}
+</style>
+<script>
+(function(){
+'use strict';
+/* 고객관리 — 기기 내 저장(localStorage). 팀 기능과 무관하게 이 기기에서만 씁니다.
+   DB고객: DB에서 받은 고객(이름·전화번호). 전화를 돌려 예약을 잡는 용도라
+   전화 걸기 버튼과 전화했음·예약 잡음 체크가 있습니다.
+   상태는 목록에 알약으로 늘어놓지 않고, 고객을 눌러 펼친 뒤 상태 변경 버튼을
+   누르면 아래 박스에서 고릅니다. 상태: 상담중·청약준비·청약완료·심사중·계약완료·보류.
+   엑셀 한 번에 넣기: 첫 행에 '이름','전화번호' 열이 있는 엑셀(.xlsx/.xls/.csv)을
+   올리면 여러 명을 DB고객으로 한 번에 등록합니다. */
+var LS_KEY='deosseomis-customers-v1';
+var STATUS=['상담중','청약준비','청약완료','심사중','계약완료','보류'];
+var XLSX_URL='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';
+var root=null,noticeTimer=null;
+var state={q:'',formOpen:false,editId:null,error:null,notice:null,confirmDel:null,expandedId:null,statusPickerId:null,addPickerOpen:false,dbFormOpen:false,importResult:null,importBusy:false};
+var editing=null;
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function $(id){return document.getElementById(id);}
+function normStatus(s){if(s==='청약진행')return '청약준비';return STATUS.indexOf(s)>-1?s:'상담중';}
+function load(){try{var r=JSON.parse(localStorage.getItem(LS_KEY)||'[]');return Array.isArray(r)?r.filter(function(c){return c&&c.name;}).map(function(c){c.status=normStatus(c.status);c.kind=c.kind==='db'?'db':'normal';c.phone=c.phone||'';c.called=!!c.called;c.booked=!!c.booked;return c;}):[];}catch(e){return [];}}
+function save(list){try{localStorage.setItem(LS_KEY,JSON.stringify(list));}catch(e){}}
+function uid(){return 'c'+Date.now().toString(36)+Math.random().toString(36).slice(2,8);}
+function todayStr(){var d=new Date();function p(n){return (n<10?'0':'')+n;}return d.getFullYear()+'-'+p(d.getMonth()+1)+'-'+p(d.getDate());}
+function digitsOf(s){return String(s==null?'':s).replace(/\D/g,'');}
+function fmtPhone(digits){
+  var d=digitsOf(digits);
+  if(!d)return '';
+  if(d.length===11&&d.slice(0,3)==='010')return d.slice(0,3)+'-'+d.slice(3,7)+'-'+d.slice(7);
+  if(d.length===10&&d.slice(0,2)==='02')return d.slice(0,2)+'-'+d.slice(2,6)+'-'+d.slice(6);
+  if(d.length===10)return d.slice(0,3)+'-'+d.slice(3,6)+'-'+d.slice(6);
+  if(d.length===9&&d.slice(0,2)==='02')return d.slice(0,2)+'-'+d.slice(2,5)+'-'+d.slice(5);
+  return d;
+}
+function dueInfo(dateStr){
+  if(!dateStr)return {label:'미정',over:false};
+  var t=new Date(todayStr()+'T00:00:00');var d=new Date(dateStr+'T00:00:00');
+  var diff=Math.round((d-t)/86400000);
+  if(diff===0)return {label:'오늘',over:false};
+  if(diff>0)return {label:diff+'일 후',over:false};
+  return {label:(-diff)+'일 지남',over:true};
+}
+function setNotice(msg){state.notice=msg;if(noticeTimer)clearTimeout(noticeTimer);noticeTimer=setTimeout(function(){state.notice=null;render();},2500);}
+function sorted(list){
+  return list.slice().sort(function(a,b){
+    if(a.nextDate&&!b.nextDate)return -1;
+    if(!a.nextDate&&b.nextDate)return 1;
+    if(a.nextDate&&b.nextDate&&a.nextDate!==b.nextDate)return a.nextDate<b.nextDate?-1:1;
+    return (a.name||'').localeCompare(b.name||'','ko');
+  });
+}
+function captureInputs(){
+  var ids=['cu-q','cu-name','cu-phone','cu-coverage','cu-status','cu-next','cu-memo','cu-db-name','cu-db-phone'];
+  var vals={};
+  ids.forEach(function(id){var el=$(id);if(el)vals[id]=el.value;});
+  return vals;
+}
+function restoreInputs(vals){
+  Object.keys(vals).forEach(function(id){var el=$(id);if(el&&document.activeElement!==el)el.value=vals[id];});
+}
+function statusBadge(c){
+  return '<span class="cu-badge'+(c.status==='계약완료'?' done':'')+'">'+esc(c.status||'상담중')+'</span>';
+}
+function listHtml(list){
+  if(!list.length)return '<p style="margin-top:24px;font-size:15px;line-height:1.6;font-weight:500;color:#cdcdcd">아직 저장한 고객이 없습니다. 고객 추가하기를 눌러 주세요.</p>';
+  var h='';
+  list.forEach(function(c){
+    var due=dueInfo(c.nextDate);
+    var open=state.expandedId===c.id;
+    h+='<div class="cu-item"><button type="button" class="cu-head" data-act="toggle" data-id="'+esc(c.id)+'" aria-expanded="'+open+'"><span class="cu-head-name">'+esc(c.name)+'</span>';
+    if(c.kind==='db')h+='<span class="cu-badge db">DB</span>';
+    h+=statusBadge(c);
+    if(c.kind==='db'&&c.called)h+='<span class="cu-badge flag">전화완료</span>';
+    if(c.kind==='db'&&c.booked)h+='<span class="cu-badge flag">예약완료</span>';
+    h+='<span class="cu-head-arrow" aria-hidden="true">'+(open?'▲':'▼')+'</span></button>';
+    if(c.coverage)h+='<p class="cu-meta">'+esc(c.coverage)+'</p>';
+    h+='<p class="cu-meta">다음 연락일 · '+(c.nextDate?esc(c.nextDate.replace(/-/g,'.'))+' <span class="cu-due'+(due.over?' over':'')+'">('+esc(due.label)+')</span>':'미정')+'</p>';
+    if(c.memo)h+='<p class="cu-meta">'+esc(c.memo)+'</p>';
+    if(open){
+      h+='<div class="cu-expand">';
+      if(c.phone){
+        h+='<p class="cu-meta">전화번호 · '+esc(fmtPhone(c.phone))+'</p>';
+        h+='<div style="margin-top:12px"><a class="cu-call" href="tel:'+esc(digitsOf(c.phone))+'">전화 걸기</a></div>';
+      }
+      if(c.kind==='db'){
+        h+='<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:16px">';
+        h+='<button type="button" class="cu-check'+(c.called?' on':'')+'" data-act="toggle-called" data-id="'+esc(c.id)+'" aria-pressed="'+!!c.called+'">'+(c.called?'✓ 전화했음':'○ 전화했음')+'</button>';
+        h+='<button type="button" class="cu-check'+(c.booked?' on':'')+'" data-act="toggle-booked" data-id="'+esc(c.id)+'" aria-pressed="'+!!c.booked+'">'+(c.booked?'✓ 예약 잡음':'○ 예약 잡음')+'</button>';
+        h+='</div>';
+      }
+      h+='<div style="margin-top:16px"><button type="button" class="tm-btn" style="margin-top:0" data-act="status-open" data-id="'+esc(c.id)+'">상태 변경</button></div>';
+      if(state.statusPickerId===c.id){
+        h+='<div class="cu-status-box" role="listbox" aria-label="상태 선택">';
+        STATUS.forEach(function(s){
+          h+='<button type="button" role="option" aria-selected="'+(c.status===s)+'" class="cu-status-opt'+(c.status===s?' on':'')+'" data-act="status-pick" data-id="'+esc(c.id)+'" data-val="'+esc(s)+'">'+(c.status===s?'✓ ':'')+esc(s)+'</button>';
+        });
+        h+='</div>';
+      }
+      h+='<div class="cu-actions"><button type="button" class="cu-mini" data-act="edit" data-id="'+esc(c.id)+'">수정</button><button type="button" class="cu-mini" data-act="del" data-id="'+esc(c.id)+'">삭제</button></div>';
+      if(state.confirmDel===c.id){
+        h+='<div style="margin-top:12px;border-radius:12px;background:#262626;padding:14px 16px"><p style="font-size:14px;font-weight:600">정말 삭제할까요? 되돌릴 수 없습니다.</p><div class="cu-actions"><button type="button" class="cu-mini" data-act="del-confirm" data-id="'+esc(c.id)+'" style="color:#fff">삭제하기</button><button type="button" class="cu-mini" data-act="del-cancel">취소</button></div></div>';
+      }
+      h+='</div>';
+    }
+    h+='</div>';
+  });
+  return h;
+}
+function dbFormHtml(){
+  var h='<div class="tm-card"><p style="font-size:16px;font-weight:800">DB고객 추가</p>';
+  h+='<p class="tm-hint">이름과 전화번호만 넣으면 됩니다. 전화를 걸어 예약을 잡는 용도입니다.</p>';
+  h+='<label class="tm-label" for="cu-db-name">이름</label><input id="cu-db-name" class="tm-input" placeholder="예: 홍길동" autocomplete="off">';
+  h+='<label class="tm-label" for="cu-db-phone">전화번호</label><input id="cu-db-phone" class="tm-input" type="tel" inputmode="tel" placeholder="예: 010-1234-5678" autocomplete="off">';
+  h+='<div style="display:flex;gap:8px;margin-top:20px"><button type="button" class="tm-btn" style="margin-top:0;flex:1" data-act="db-save">추가</button><button type="button" class="tm-btn tm-btn-dark" style="margin-top:0;flex:1" data-act="db-cancel">닫기</button></div></div>';
+  h+=importHtml();
+  return h;
+}
+function submitDbForm(){
+  var nEl=$('cu-db-name');var name=nEl?nEl.value.trim():'';
+  if(!name){state.error='고객 이름을 입력해 주세요.';render();return;}
+  var digits=digitsOf(($('cu-db-phone')||{}).value||'');
+  if(!digits){state.error='전화번호를 입력해 주세요.';render();return;}
+  if(digits.length<9||digits.length>11||digits.charAt(0)!=='0'){state.error='전화번호가 올바르지 않습니다.';render();return;}
+  var list=load();
+  var dup=list.some(function(c){return digitsOf(c.phone||'')===digits;});
+  if(dup){state.error='이미 있는 전화번호입니다.';render();return;}
+  list.push({id:uid(),name:name,kind:'db',phone:fmtPhone(digits),coverage:'',status:'상담중',nextDate:'',memo:'',called:false,booked:false,createdAt:Date.now(),updatedAt:Date.now()});
+  save(list);
+  state.dbFormOpen=false;state.error=null;
+  setNotice('DB고객을 추가했습니다.');
+  render();
+}
+function importHtml(){
+  var h='<div class="tm-card"><p style="font-size:16px;font-weight:800">엑셀로 한 번에 넣기</p>';
+  h+='<p class="tm-hint">첫 행에 <b style="color:#fff">이름</b>과 <b style="color:#fff">전화번호</b> 열이 있는 엑셀(.xlsx, .xls)이나 CSV 파일을 올리면, 여러 명을 DB고객으로 한 번에 등록합니다. 이름이 없거나 전화번호가 없는 행은 들어가지 않습니다.</p>';
+  h+='<p class="tm-hint">예) 첫 행: 이름, 전화번호 / 다음 행: 홍길동, 010-1234-5678</p>';
+  h+='<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:16px"><button type="button" class="tm-btn" style="margin-top:0;flex:1" data-act="import-pick" '+(state.importBusy?'disabled':'')+'>'+(state.importBusy?'읽는 중입니다':'엑셀 파일 선택')+'</button><button type="button" class="tm-btn tm-btn-dark" style="margin-top:0;flex:1" data-act="import-template">양식 받기</button></div>';
+  h+='<input id="cu-file" type="file" accept=".xlsx,.xls,.csv" style="display:none" aria-label="엑셀 파일 선택">';
+  if(state.importResult){
+    var r=state.importResult;
+    h+='<p class="tm-hint" style="color:#fff">'+r.added+'명을 DB고객으로 등록했습니다.'+(r.failed.length?' '+r.failed.length+'행은 들어가지 않았습니다.':'')+'</p>';
+    if(r.failed.length){
+      h+='<div style="margin-top:8px">';
+      r.failed.forEach(function(f){
+        h+='<p style="font-size:13px;line-height:1.6;font-weight:600;color:#ffdb00">'+esc(f.row)+'행 · '+esc(f.reason)+'</p>';
+      });
+      h+='</div>';
+    }
+  }
+  h+='</div>';
+  return h;
+}
+function render(){
+  if(!root)return;
+  var vals=captureInputs();
+  var q=state.q.trim();
+  var list=sorted(load());
+  var shown=q?list.filter(function(c){return ((c.name||'')+(c.coverage||'')+(c.memo||'')+(c.phone||'')).indexOf(q)>-1;}):list;
+  var h='';
+  h+='<div class="tm-wrap"><div class="tm-top"><button type="button" class="tm-back" data-act="close" aria-label="선택 화면으로 돌아가기"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>선택</button></div>';
+  h+='<h1 class="tm-title">고객관리</h1>';
+  if(state.notice)h+='<p role="status" class="tm-note">'+esc(state.notice)+'</p>';
+  if(state.error)h+='<p role="alert" class="tm-note err">'+esc(state.error)+'</p>';
+  h+='<p style="margin-top:16px;font-size:15px;line-height:1.6;font-weight:500;color:#cdcdcd">고객별로 보장 내용, 청약 상태, 다음 연락일을 메모해 둡니다. DB고객은 전화번호가 있어 전화를 걸어 예약을 잡는 용도입니다. 이 기기에만 저장됩니다.</p>';
+  h+='<label class="tm-label" for="cu-q">고객 찾기</label><input id="cu-q" class="tm-input" placeholder="이름, 전화번호, 보장 내용, 메모로 찾기" autocomplete="off">';
+  h+='<button type="button" class="tm-btn" data-act="add-pick">고객 추가하기</button>';
+  if(state.addPickerOpen){
+    h+='<div class="tm-card"><p style="font-size:16px;font-weight:800">어떤 고객을 추가할까요?</p>';
+    h+='<button type="button" class="tm-btn" data-act="pick-normal">일반고객</button>';
+    h+='<p class="tm-hint">보장 내용, 청약 상태, 다음 연락일을 메모합니다.</p>';
+    h+='<button type="button" class="tm-btn tm-btn-dark" data-act="pick-db">DB고객</button>';
+    h+='<p class="tm-hint">이름과 전화번호만으로 빠르게 넣습니다. 엑셀로 한 번에 넣을 수도 있습니다.</p></div>';
+  }
+  if(state.dbFormOpen)h+=dbFormHtml();
+  if(state.formOpen){
+    h+='<div class="tm-card"><p style="font-size:16px;font-weight:800">'+(state.editId?'고객 수정':'고객 추가')+'</p>';
+    h+='<label class="tm-label" for="cu-name">이름</label><input id="cu-name" class="tm-input" placeholder="예: 김철수" autocomplete="off">';
+    h+='<label class="tm-label" for="cu-phone">전화번호</label><input id="cu-phone" class="tm-input" type="tel" inputmode="tel" placeholder="예: 010-1234-5678" autocomplete="off">';
+    h+='<label class="tm-label" for="cu-coverage">보장 내용</label><textarea id="cu-coverage" class="tm-input cu-ta" placeholder="예: 종신보험 1억, 실손의료비"></textarea>';
+    h+='<label class="tm-label" for="cu-status">청약 상태</label><select id="cu-status" class="tm-input">'+STATUS.map(function(s){return '<option value="'+s+'">'+s+'</option>';}).join('')+'</select>';
+    h+='<label class="tm-label" for="cu-next">다음 연락일</label><input id="cu-next" class="tm-input" type="date" autocomplete="off">';
+    h+='<label class="tm-label" for="cu-memo">메모</label><textarea id="cu-memo" class="tm-input cu-ta" placeholder="예: 다음 주에 가족 보장 같이 보기"></textarea>';
+    h+='<div style="display:flex;gap:8px;margin-top:20px"><button type="button" class="tm-btn" style="margin-top:0;flex:1" data-act="save">저장</button><button type="button" class="tm-btn tm-btn-dark" style="margin-top:0;flex:1" data-act="cancel">취소</button></div></div>';
+  }
+  h+='<div id="cu-list">'+listHtml(shown)+'</div>';
+  h+='<footer class="tm-foot">© 2026 더써밋 석훈</footer></div>';
+  root.innerHTML=h;
+  restoreInputs(vals);
+  if(state.formOpen&&editing){
+    var n=$('cu-name');if(n&&!vals['cu-name'])n.value=editing.name||'';
+    var ph=$('cu-phone');if(ph&&!vals['cu-phone'])ph.value=editing.phone||'';
+    var cv=$('cu-coverage');if(cv&&!vals['cu-coverage'])cv.value=editing.coverage||'';
+    var st=$('cu-status');if(st&&!vals['cu-status'])st.value=editing.status||'상담중';
+    var nx=$('cu-next');if(nx&&!vals['cu-next'])nx.value=editing.nextDate||'';
+    var mm=$('cu-memo');if(mm&&!vals['cu-memo'])mm.value=editing.memo||'';
+  }
+  var qEl=$('cu-q');
+  if(qEl&&state.q&&document.activeElement!==qEl)qEl.value=state.q;
+  var fileEl=$('cu-file');
+  if(fileEl)fileEl.addEventListener('change',onFileChosen);
+}
+function refreshList(){
+  var el=$('cu-list');if(!el)return;
+  var q=state.q.trim();
+  var list=sorted(load());
+  var shown=q?list.filter(function(c){return ((c.name||'')+(c.coverage||'')+(c.memo||'')+(c.phone||'')).indexOf(q)>-1;}):list;
+  el.innerHTML=listHtml(shown);
+}
+function updateCustomer(id,fn,notice){
+  var list=load();
+  var changed=false;
+  list=list.map(function(c){if(c.id===id){changed=true;return fn(c);}return c;});
+  if(changed){save(list);if(notice)setNotice(notice);}
+  render();
+}
+function submitForm(){
+  var nEl=$('cu-name');var name=nEl?nEl.value.trim():'';
+  if(!name){state.error='고객 이름을 입력해 주세요.';render();return;}
+  var phone=fmtPhone(digitsOf(($('cu-phone')||{}).value||''));
+  var kind=(editing&&editing.kind==='db')?'db':'normal';
+  var list=load();
+  var data={
+    name:name,
+    kind:kind,
+    phone:phone,
+    coverage:($('cu-coverage')||{}).value?$('cu-coverage').value.trim():'',
+    status:normStatus(($('cu-status')||{}).value||'상담중'),
+    nextDate:($('cu-next')||{}).value||'',
+    memo:($('cu-memo')||{}).value?$('cu-memo').value.trim():'',
+    updatedAt:Date.now()
+  };
+  if(state.editId){
+    var found=false;
+    list=list.map(function(c){if(c.id===state.editId){found=true;data.id=c.id;data.createdAt=c.createdAt||Date.now();data.called=!!c.called;data.booked=!!c.booked;return data;}return c;});
+    if(!found){data.id=state.editId;data.createdAt=Date.now();data.called=false;data.booked=false;list.push(data);}
+    setNotice('고객 정보를 수정했습니다.');
+  }else{
+    data.id=uid();data.createdAt=Date.now();data.called=false;data.booked=false;list.push(data);
+    setNotice('고객을 추가했습니다.');
+  }
+  save(list);
+  state.formOpen=false;state.editId=null;editing=null;state.error=null;
+  render();
+}
+function downloadTemplate(){
+  var csv='﻿이름,전화번호\n홍길동,010-1234-5678\n김철수,010-9876-5432\n';
+  var blob=new Blob([csv],{type:'text/csv;charset=utf-8'});
+  var a=document.createElement('a');
+  a.href=URL.createObjectURL(blob);
+  a.download='DB고객-양식.csv';
+  document.body.appendChild(a);a.click();
+  setTimeout(function(){URL.revokeObjectURL(a.href);a.remove();},500);
+  setNotice('양식을 받았습니다. 엑셀에서 열어 이름과 전화번호를 채워 주세요.');
+  render();
+}
+function parseCsv(text){
+  var rows=[];var row=[];var cur='';var inQ=false;
+  var s=String(text).replace(/^\uFEFF/,'');
+  for(var i=0;i<s.length;i++){
+    var ch=s[i];
+    if(inQ){
+      if(ch==='"'){
+        if(s[i+1]==='"'){cur+='"';i++;}
+        else inQ=false;
+      }else cur+=ch;
+    }else if(ch==='"'){inQ=true;}
+    else if(ch===','){row.push(cur);cur='';}
+    else if(ch==='\n'||ch==='\r'){
+      if(ch==='\r'&&s[i+1]==='\n')i++;
+      row.push(cur);cur='';rows.push(row);row=[];
+    }else cur+=ch;
+  }
+  if(cur!==''||row.length){row.push(cur);rows.push(row);}
+  return rows.filter(function(r){return r.some(function(v){return String(v).trim()!=='';});});
+}
+function loadXlsx(){
+  if(window.XLSX)return Promise.resolve(window.XLSX);
+  return new Promise(function(resolve,reject){
+    var sc=document.createElement('script');
+    sc.src=XLSX_URL;
+    sc.onload=function(){window.XLSX?resolve(window.XLSX):reject(new Error('xlsx'));};
+    sc.onerror=function(){reject(new Error('xlsx'));};
+    document.head.appendChild(sc);
+    setTimeout(function(){if(!window.XLSX)reject(new Error('timeout'));},15000);
+  });
+}
+function rowsToCustomers(rows){
+  if(!rows.length)return {added:0,failed:[{row:1,reason:'빈 파일입니다.'}]};
+  var header=rows[0].map(function(v){return String(v==null?'':v).trim();});
+  var nameIdx=-1,phoneIdx=-1;
+  header.forEach(function(h,i){
+    if(nameIdx<0&&(h==='이름'||h.indexOf('이름')>-1))nameIdx=i;
+    if(phoneIdx<0&&(h==='전화번호'||h.indexOf('전화')>-1||h.indexOf('연락처')>-1||h.indexOf('휴대폰')>-1||h.indexOf('핸드폰')>-1))phoneIdx=i;
+  });
+  if(nameIdx<0||phoneIdx<0){
+    return {added:0,failed:[{row:1,reason:'첫 행에 이름과 전화번호 열이 없습니다. 첫 행을 이름, 전화번호로 적어 주세요.'}]};
+  }
+  var list=load();
+  var existing={};
+  list.forEach(function(c){var d=digitsOf(c.phone||'');if(d)existing[d]=true;});
+  var added=0,failed=[];
+  var seenInFile={};
+  for(var r=1;r<rows.length;r++){
+    var rowNo=r+1;
+    var row=rows[r]||[];
+    var name=String(row[nameIdx]==null?'':row[nameIdx]).trim();
+    var phoneRaw=row[phoneIdx]==null?'':row[phoneIdx];
+    var digits=digitsOf(String(phoneRaw));
+    if(!name){failed.push({row:rowNo,reason:'이름이 비어 있습니다.'});continue;}
+    if(!digits){failed.push({row:rowNo,reason:'전화번호가 없습니다.'});continue;}
+    if(digits.length<9||digits.length>11||digits.charAt(0)!=='0'){failed.push({row:rowNo,reason:'전화번호가 올바르지 않습니다.'});continue;}
+    if(existing[digits]||seenInFile[digits]){failed.push({row:rowNo,reason:'이미 있는 전화번호입니다.'});continue;}
+    seenInFile[digits]=true;
+    list.push({id:uid(),name:name,kind:'db',phone:fmtPhone(digits),coverage:'',status:'상담중',nextDate:'',memo:'',called:false,booked:false,createdAt:Date.now(),updatedAt:Date.now()});
+    added++;
+  }
+  save(list);
+  return {added:added,failed:failed};
+}
+function onFileChosen(e){
+  var file=e.target&&e.target.files?e.target.files[0]:null;
+  if(!file)return;
+  var name=(file.name||'').toLowerCase();
+  state.importBusy=true;state.importResult=null;state.error=null;render();
+  function done(rows){
+    var res=rowsToCustomers(rows);
+    state.importBusy=false;state.importResult=res;
+    if(res.added>0)setNotice(res.added+'명을 DB고객으로 등록했습니다.');
+    render();
+  }
+  function fail(msg){
+    state.importBusy=false;state.error=msg;render();
+  }
+  if(name.slice(-4)==='.csv'){
+    var reader=new FileReader();
+    reader.onload=function(){try{done(parseCsv(reader.result));}catch(err){fail('CSV 파일을 읽지 못했습니다.');}};
+    reader.onerror=function(){fail('파일을 읽지 못했습니다.');};
+    reader.readAsText(file,'UTF-8');
+  }else if(name.slice(-5)==='.xlsx'||name.slice(-4)==='.xls'){
+    loadXlsx().then(function(XLSX){
+      var reader=new FileReader();
+      reader.onload=function(){
+        try{
+          var wb=XLSX.read(reader.result,{type:'array'});
+          var ws=wb.Sheets[wb.SheetNames[0]];
+          var rows=XLSX.utils.sheet_to_json(ws,{header:1,defval:''});
+          done(rows);
+        }catch(err){fail('엑셀 파일을 읽지 못했습니다.');}
+      };
+      reader.onerror=function(){fail('파일을 읽지 못했습니다.');};
+      reader.readAsArrayBuffer(file);
+    }).catch(function(){
+      fail('엑셀 파일을 읽으려면 인터넷 연결이 필요합니다. CSV 파일은 인터넷 없이도 넣을 수 있습니다.');
+    });
+  }else{
+    fail('엑셀(.xlsx, .xls)이나 CSV 파일만 넣을 수 있습니다.');
+  }
+}
+function onRootClick(e){
+  var t=e.target&&e.target.closest?e.target.closest('[data-act]'):null;
+  if(!t)return;
+  var act=t.getAttribute('data-act');
+  var id=t.getAttribute('data-id');
+  if(act==='close'){close();}
+  else if(act==='add-pick'){state.addPickerOpen=!state.addPickerOpen;state.formOpen=false;state.dbFormOpen=false;render();}
+  else if(act==='pick-normal'){state.addPickerOpen=false;state.formOpen=true;state.dbFormOpen=false;state.editId=null;editing={name:'',kind:'normal',phone:'',coverage:'',status:'상담중',nextDate:'',memo:''};state.error=null;state.confirmDel=null;render();setTimeout(function(){var el=$('cu-name');if(el)el.focus();},0);}
+  else if(act==='pick-db'){state.addPickerOpen=false;state.formOpen=false;state.dbFormOpen=true;state.editId=null;editing=null;state.error=null;state.confirmDel=null;state.importResult=null;render();setTimeout(function(){var el=$('cu-db-name');if(el)el.focus();},0);}
+  else if(act==='db-save'){submitDbForm();}
+  else if(act==='db-cancel'){state.dbFormOpen=false;state.error=null;render();}
+  else if(act==='edit'){var c=load().filter(function(x){return x.id===id;})[0];if(!c)return;state.formOpen=true;state.editId=id;editing=c;state.error=null;state.confirmDel=null;render();}
+  else if(act==='save'){submitForm();}
+  else if(act==='cancel'){state.formOpen=false;state.editId=null;editing=null;state.error=null;render();}
+  else if(act==='del'){state.confirmDel=id;render();}
+  else if(act==='del-cancel'){state.confirmDel=null;render();}
+  else if(act==='del-confirm'){save(load().filter(function(x){return x.id!==id;}));state.confirmDel=null;if(state.expandedId===id)state.expandedId=null;setNotice('고객을 삭제했습니다.');render();}
+  else if(act==='toggle'){
+    if(state.expandedId===id){state.expandedId=null;state.statusPickerId=null;}
+    else{state.expandedId=id;state.statusPickerId=null;}
+    render();
+  }
+  else if(act==='status-open'){state.statusPickerId=state.statusPickerId===id?null:id;render();}
+  else if(act==='status-pick'){
+    var val=t.getAttribute('data-val');
+    state.statusPickerId=null;
+    updateCustomer(id,function(c){c.status=normStatus(val);c.updatedAt=Date.now();return c;},'상태를 '+val+'(으)로 바꿨습니다.');
+  }
+  else if(act==='toggle-called'){updateCustomer(id,function(c){c.called=!c.called;c.updatedAt=Date.now();return c;},null);}
+  else if(act==='toggle-booked'){updateCustomer(id,function(c){c.booked=!c.booked;c.updatedAt=Date.now();return c;},null);}
+  else if(act==='import-pick'){var f=$('cu-file');if(f)f.click();}
+  else if(act==='import-template'){downloadTemplate();}
+}
+function onRootInput(e){
+  var t=e.target;
+  if(t&&t.id==='cu-q'){state.q=t.value;refreshList();}
+}
+function onDocKey(e){
+  if(e.key==='Escape'&&root){close();}
+}
+function onRootKey(e){
+  if(e.key!=='Enter')return;
+  var t=e.target;
+  if(t&&t.id==='cu-name')submitForm();
+}
+function open(){
+  if(root)return;
+  root=document.createElement('div');root.id='cu-root';root.setAttribute('role','dialog');root.setAttribute('aria-label','고객관리');
+  document.body.appendChild(root);
+  root.addEventListener('click',onRootClick);
+  root.addEventListener('input',onRootInput);
+  root.addEventListener('keydown',onRootKey);
+  document.addEventListener('keydown',onDocKey);
+  state.q='';state.formOpen=false;state.editId=null;editing=null;state.error=null;state.notice=null;state.confirmDel=null;state.expandedId=null;state.statusPickerId=null;state.addPickerOpen=false;state.dbFormOpen=false;state.importResult=null;state.importBusy=false;
+  render();
+}
+function close(){
+  document.removeEventListener('keydown',onDocKey);
+  if(noticeTimer){clearTimeout(noticeTimer);noticeTimer=null;}
+  if(root&&root.parentNode)root.parentNode.removeChild(root);
+  root=null;
+}
+window.__summitCustomers={open:open,close:close};
+})();
+</script>
+
+<script>
+(function(){
+'use strict';
+/* 홈 타일 2x2(보험공부·고지의무·팀원활동·고객관리) + PC 사이드바 고객관리.
+   React가 다시 그려도 감시자(MutationObserver)가 다시 붙입니다. 모바일은 건드리지 않고,
+   타일 그리드만 2열로 바꾸고 고객관리 타일 하나를 덧붙입니다. */
+var raf=false;
+function ensureTiles(){
+  var studyBtn=document.querySelector('button[aria-label="보험공부 열기"]');
+  if(!studyBtn)return;
+  var grid=studyBtn.parentElement;
+  if(grid)grid.style.gridTemplateColumns='repeat(2, minmax(0,1fr))';
+  if(document.querySelector('button[aria-label="고객관리 열기"]'))return;
+  var teamBtn=document.querySelector('button[aria-label="팀원활동 안내 보기"]');
+  if(!teamBtn||!grid)return;
+  var tile=teamBtn.cloneNode(true);
+  tile.setAttribute('aria-label','고객관리 열기');
+  tile.removeAttribute('aria-expanded');
+  var spans=tile.querySelectorAll('span');
+  for(var i=0;i<spans.length;i++){
+    if(spans[i].textContent.trim()==='팀원활동')spans[i].textContent='고객관리';
+    else if(spans[i].textContent.trim()==='Team')spans[i].textContent='';
+  }
+  tile.addEventListener('click',function(){
+    if(window.__summitCustomers)window.__summitCustomers.open();
+  });
+  grid.appendChild(tile);
+}
+function ensurePcNav(){
+  var nav=document.querySelector('#pc-sidebar .pc-nav');
+  if(!nav)return;
+  var btn=nav.querySelector('[data-pc-nav="customers"]');
+  if(!btn){
+    btn=document.createElement('button');
+    btn.type='button';
+    btn.setAttribute('data-pc-nav','customers');
+    btn.innerHTML='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2"/><circle cx="9" cy="7" r="4"/><path d="M22 21v-2a4 4 0 0 0-3-3.87"/><path d="M16 3.13a4 4 0 0 1 0 7.75"/></svg><span>고객관리</span><kbd>6</kbd>';
+    btn.addEventListener('click',function(){
+      if(document.querySelector('#tm-root')&&window.__summitTeam)window.__summitTeam.close();
+      if(window.__summitCustomers)window.__summitCustomers.open();
+    });
+    nav.appendChild(btn);
+  }
+  var open=!!document.querySelector('#cu-root');
+  if(open)btn.classList.add('pc-active');else btn.classList.remove('pc-active');
+}
+function tick(){
+  ensureTiles();
+  if(window.matchMedia('(min-width:1280px)').matches)ensurePcNav();
+}
+function schedule(){
+  if(raf)return;raf=true;
+  requestAnimationFrame(function(){raf=false;tick();});
+}
+tick();
+var observer=new MutationObserver(schedule);
+observer.observe(document.body,{childList:true,subtree:true});
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest?e.target.closest('[data-pc-nav]'):null;
+  if(!b||b.getAttribute('data-pc-nav')==='customers')return;
+  if(document.querySelector('#cu-root')&&window.__summitCustomers)window.__summitCustomers.close();
+},true);
+document.addEventListener('keydown',function(e){
+  if(e.isComposing||e.key!=='6')return;
+  if(!window.matchMedia('(min-width:1280px)').matches)return;
+  var t=e.target;
+  var typing=t&&(t.tagName==='INPUT'||t.tagName==='TEXTAREA'||t.tagName==='SELECT'||t.isContentEditable);
+  if(typing)return;
+  e.preventDefault();
+  if(document.querySelector('#tm-root')&&window.__summitTeam)window.__summitTeam.close();
+  if(window.__summitCustomers)window.__summitCustomers.open();
+});
+})();
+</script>
+
+<style id="summit-disclosure-tools-css">
+#dj-toolbar{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:10001;display:none;gap:6px;padding:6px;border-radius:999px;background:rgba(38,38,38,.96);box-shadow:0 8px 28px rgba(0,0,0,.5);max-width:calc(100vw - 24px)}
+#dj-toolbar.show{display:flex}
+#dj-toolbar button{min-height:44px;border:0;border-radius:999px;background:#fff;color:#000;padding:0 14px;font-size:13px;font-weight:800;cursor:pointer;white-space:nowrap}
+#dj-toolbar button.ghost{background:#383838;color:#fff}
+@media (min-width:1280px){#dj-toolbar{left:calc(50% + 124px)}}
+#dj-toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(84px + env(safe-area-inset-bottom,0px));z-index:10002;display:none;max-width:calc(100vw - 40px);border-radius:12px;background:#262626;color:#fff;padding:12px 16px;font-size:14px;font-weight:600;text-align:center}
+#dj-toast.show{display:block}
+#dj-saved-root{position:fixed;inset:0;z-index:10003;background:#000;color:#fff;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.dj-saved-item{margin-top:12px;border-radius:16px;background:#161616;padding:20px}
+.dj-saved-item pre{margin-top:10px;white-space:pre-wrap;word-break:break-word;font-family:inherit;font-size:14px;line-height:1.7;font-weight:500;color:#cdcdcd}
+</style>
+<script>
+(function(){
+'use strict';
+/* 고지의무분석 결과 저장·PDF 저장·카톡 공유.
+   분석기는 srcDoc iframe이라 같은 출처라서 부모에서 결과(#resultsBody)를 읽을 수 있습니다. */
+var LS_KEY='deosseomis-disclosure-saved-v1';
+var toolbar=null,toastEl=null,toastTimer=null,savedRoot=null;
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function toast(msg){
+  if(!toastEl){
+    toastEl=document.createElement('div');toastEl.id='dj-toast';toastEl.setAttribute('role','status');
+    document.body.appendChild(toastEl);
+  }
+  toastEl.textContent=msg;toastEl.classList.add('show');
+  if(toastTimer)clearTimeout(toastTimer);
+  toastTimer=setTimeout(function(){toastEl.classList.remove('show');},2600);
+}
+function getFrame(){return document.querySelector('iframe[title="고지의무분석기"]');}
+function readResults(){
+  var f=getFrame();if(!f)return null;
+  try{
+    var doc=f.contentDocument;if(!doc)return null;
+    var rv=doc.getElementById('resultView');
+    if(!rv||rv.classList.contains('hidden'))return null;
+    var body=doc.getElementById('resultsBody');
+    var text=body?body.innerText.trim():'';
+    if(!text)return null;
+    var ref=doc.getElementById('refDate');
+    return {text:text,refDate:ref?ref.value:''};
+  }catch(e){return null;}
+}
+function loadSaved(){try{var r=JSON.parse(localStorage.getItem(LS_KEY)||'[]');return Array.isArray(r)?r:[];}catch(e){return [];}}
+function saveSaved(list){try{localStorage.setItem(LS_KEY,JSON.stringify(list));}catch(e){}}
+function fmtAt(iso){
+  try{var d=new Date(iso);function p(n){return (n<10?'0':'')+n;}return d.getFullYear()+'.'+p(d.getMonth()+1)+'.'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());}catch(e){return '';}
+}
+function buildToolbar(){
+  if(toolbar)return;
+  toolbar=document.createElement('div');
+  toolbar.id='dj-toolbar';
+  toolbar.setAttribute('role','toolbar');
+  toolbar.setAttribute('aria-label','고지의무분석 결과 도구');
+  toolbar.innerHTML='<button type="button" data-dj="save">결과 저장</button><button type="button" data-dj="pdf">PDF 저장</button><button type="button" data-dj="share">카톡 공유</button><button type="button" class="ghost" data-dj="list">저장한 결과</button>';
+  toolbar.addEventListener('click',function(e){
+    var b=e.target&&e.target.closest?e.target.closest('[data-dj]'):null;
+    if(!b)return;
+    var k=b.getAttribute('data-dj');
+    if(k==='save')saveResult();
+    else if(k==='pdf')printPdf();
+    else if(k==='share')shareKakao();
+    else if(k==='list')openSaved();
+  });
+  document.body.appendChild(toolbar);
+}
+function tick(){
+  if(!toolbar)buildToolbar();
+  var r=readResults();
+  if(r)toolbar.classList.add('show');else toolbar.classList.remove('show');
+}
+function saveResult(){
+  var r=readResults();
+  if(!r){toast('결과 보기 화면에서 저장해 주세요.');return;}
+  var list=loadSaved();
+  list.unshift({id:'d'+Date.now().toString(36),savedAt:new Date().toISOString(),refDate:r.refDate,text:r.text});
+  if(list.length>20)list.length=20;
+  saveSaved(list);
+  toast('분석 결과를 저장했습니다.');
+}
+function printPdf(){
+  var r=readResults();
+  if(!r){toast('결과 보기 화면에서 저장해 주세요.');return;}
+  var fr=document.createElement('iframe');
+  fr.style.cssText='position:fixed;width:0;height:0;border:0;visibility:hidden';
+  fr.setAttribute('aria-hidden','true');
+  document.body.appendChild(fr);
+  var d=fr.contentDocument;
+  d.open();
+  d.write('<!doctype html><html lang="ko"><head><meta charset="utf-8"><title>고지의무분석 결과</title><style>body{font-family:sans-serif;color:#000;padding:24px;line-height:1.7;white-space:pre-wrap}h1{font-size:20px}h1 small{display:block;font-size:13px;color:#555;margin-top:4px}</style></head><body><h1>고지의무분석 결과<small>분석 기준일: '+esc(r.refDate)+' · 더써밋</small></h1><hr>'+esc(r.text)+'</body></html>');
+  d.close();
+  setTimeout(function(){
+    try{fr.contentWindow.focus();fr.contentWindow.print();}catch(e){}
+    setTimeout(function(){if(fr.parentNode)fr.parentNode.removeChild(fr);},1500);
+  },300);
+}
+function copyText(text,okMsg){
+  function fallback(){
+    var ta=document.createElement('textarea');ta.value=text;ta.style.position='fixed';ta.style.opacity='0';
+    document.body.appendChild(ta);ta.select();var ok=false;
+    try{ok=document.execCommand('copy');}catch(e){ok=false;}
+    ta.remove();return ok;
+  }
+  if(navigator.clipboard&&navigator.clipboard.writeText){
+    navigator.clipboard.writeText(text).then(function(){toast(okMsg);},function(){toast(fallback()?okMsg:'복사하지 못했습니다. 직접 복사해 주세요.');});
+  }else{toast(fallback()?okMsg:'복사하지 못했습니다. 직접 복사해 주세요.');}
+}
+function shareKakao(){
+  var r=readResults();
+  if(!r){toast('결과 보기 화면에서 공유해 주세요.');return;}
+  var text='[더써밋 고지의무분석]\n분석 기준일: '+r.refDate+'\n\n'+r.text;
+  if(text.length>1500)text=text.slice(0,1500)+'\n…';
+  if(navigator.share){
+    navigator.share({text:text}).catch(function(){});
+    return;
+  }
+  copyText(text,'공유 문구를 복사했습니다. 카카오톡에서 붙여넣기 해 주세요.');
+}
+function openSaved(){
+  closeSaved();
+  savedRoot=document.createElement('div');
+  savedRoot.id='dj-saved-root';
+  savedRoot.setAttribute('role','dialog');
+  savedRoot.setAttribute('aria-label','저장한 분석 결과');
+  var list=loadSaved();
+  var h='<div class="tm-wrap"><div class="tm-top"><button type="button" class="tm-back" data-dj-back aria-label="돌아가기"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>선택</button></div>';
+  h+='<h1 class="tm-title">저장한 분석 결과</h1>';
+  h+='<p style="margin-top:16px;font-size:15px;line-height:1.6;font-weight:500;color:#cdcdcd">저장한 분석 결과를 다시 볼 수 있습니다. 이 기기에만 저장됩니다.</p>';
+  if(!list.length){
+    h+='<p style="margin-top:24px;font-size:15px;line-height:1.6;font-weight:500;color:#cdcdcd">저장한 결과가 아직 없습니다. 분석 결과 화면에서 결과 저장을 눌러 주세요.</p>';
+  }
+  list.forEach(function(item){
+    h+='<div class="dj-saved-item" data-id="'+esc(item.id)+'"><div style="display:flex;align-items:baseline;gap:8px"><span style="font-size:16px;font-weight:800">기준일 '+esc(item.refDate||'')+'</span><span style="margin-left:auto;font-size:12px;font-weight:600;color:#cdcdcd">'+esc(fmtAt(item.savedAt))+'</span></div><pre>'+esc(item.text)+'</pre><div style="display:flex;gap:12px;margin-top:12px"><button type="button" class="cu-mini" data-dj-share-item style="color:#fff">카톡 공유</button><button type="button" class="cu-mini" data-dj-del-item>삭제</button></div></div>';
+  });
+  h+='<footer class="tm-foot">© 2026 더써밋 석훈</footer></div>';
+  savedRoot.innerHTML=h;
+  savedRoot.addEventListener('click',function(e){
+    var back=e.target&&e.target.closest?e.target.closest('[data-dj-back]'):null;
+    if(back){closeSaved();return;}
+    var del=e.target&&e.target.closest?e.target.closest('[data-dj-del-item]'):null;
+    if(del){
+      var itemEl=del.closest('[data-id]');
+      var id=itemEl?itemEl.getAttribute('data-id'):null;
+      saveSaved(loadSaved().filter(function(x){return x.id!==id;}));
+      toast('저장한 결과를 삭제했습니다.');
+      openSaved();
+      return;
+    }
+    var sh=e.target&&e.target.closest?e.target.closest('[data-dj-share-item]'):null;
+    if(sh){
+      var itemEl2=sh.closest('[data-id]');
+      var id2=itemEl2?itemEl2.getAttribute('data-id'):null;
+      var found=null;
+      loadSaved().forEach(function(x){if(x.id===id2)found=x;});
+      if(!found)return;
+      var text='[더써밋 고지의무분석]\n분석 기준일: '+found.refDate+'\n\n'+found.text;
+      if(text.length>1500)text=text.slice(0,1500)+'\n…';
+      if(navigator.share){navigator.share({text:text}).catch(function(){});}
+      else copyText(text,'공유 문구를 복사했습니다. 카카오톡에서 붙여넣기 해 주세요.');
+    }
+  });
+  document.body.appendChild(savedRoot);
+}
+function closeSaved(){
+  if(savedRoot&&savedRoot.parentNode)savedRoot.parentNode.removeChild(savedRoot);
+  savedRoot=null;
+}
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&savedRoot)closeSaved();
+});
+buildToolbar();
+setInterval(tick,800);
+})();
+</script>
+
+<style id="summit-ai-history-css">
+#ai-hist-btn{position:absolute;top:12px;right:16px;z-index:5;min-height:40px;border:0;border-radius:999px;background:#383838;color:#fff;padding:0 16px;font-size:13px;font-weight:800;cursor:pointer}
+#ai-hist-root{position:fixed;inset:0;z-index:10002;background:#000;color:#fff;overflow-y:auto;-webkit-overflow-scrolling:touch}
+.ai-hist-item{margin-top:12px;border-radius:16px;background:#161616;padding:20px}
+.ai-hist-q{font-size:16px;font-weight:800;line-height:1.5}
+.ai-hist-a{margin-top:10px;font-size:14px;line-height:1.7;font-weight:500;color:#cdcdcd}
+</style>
+<script>
+(function(){
+'use strict';
+/* AI 질문 기록 저장 — 정적 주소버전에서는 AI가 실제 답을 주지 않고 안내만 보여주므로,
+   물어본 질문과 그때 나온 안내를 함께 저장해 나중에 다시 찾아볼 수 있게 합니다. */
+var LS_KEY='deosseomis-ai-history-v1';
+var MAX=100;
+var NOTICE='AI 질문은 더써밋 앱에서 이용하실 수 있습니다.';
+var histRoot=null;
+var lastQ={q:'',t:0};
+function esc(s){return String(s==null?'':s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');}
+function load(){try{var r=JSON.parse(localStorage.getItem(LS_KEY)||'[]');return Array.isArray(r)?r:[];}catch(e){return [];}}
+function save(list){try{localStorage.setItem(LS_KEY,JSON.stringify(list));}catch(e){}}
+function fmtAt(iso){
+  try{var d=new Date(iso);function p(n){return (n<10?'0':'')+n;}return d.getFullYear()+'.'+p(d.getMonth()+1)+'.'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes());}catch(e){return '';}
+}
+function isAiChatOverlay(ov){return !!ov&&ov.textContent.indexOf('AI 상담사입니다')>-1;}
+function findAiOverlay(){
+  var ovs=document.querySelectorAll('div.fixed.inset-0');
+  for(var i=0;i<ovs.length;i++){if(isAiChatOverlay(ovs[i]))return ovs[i];}
+  return null;
+}
+function record(q){
+  q=(q||'').trim();if(!q)return;
+  var now=Date.now();
+  if(lastQ.q===q&&now-lastQ.t<3000)return;
+  lastQ={q:q,t:now};
+  var list=load();
+  list.unshift({q:q,a:NOTICE,at:new Date().toISOString()});
+  if(list.length>MAX)list.length=MAX;
+  save(list);
+}
+function chatInputOf(ov){
+  if(!ov)return null;
+  return ov.querySelector('input[type="text"],input:not([type]),textarea');
+}
+document.addEventListener('keydown',function(e){
+  if(e.key!=='Enter')return;
+  var t=e.target;
+  if(!t||(t.tagName!=='INPUT'&&t.tagName!=='TEXTAREA'))return;
+  var ov=t.closest?t.closest('div.fixed.inset-0'):null;
+  if(!ov||!isAiChatOverlay(ov))return;
+  record(t.value);
+},true);
+document.addEventListener('click',function(e){
+  var b=e.target&&e.target.closest?e.target.closest('button'):null;
+  if(!b)return;
+  var ov=b.closest?b.closest('div.fixed.inset-0'):null;
+  if(!ov||!isAiChatOverlay(ov))return;
+  var inp=chatInputOf(ov);
+  if(!inp||!inp.value||!inp.value.trim())return;
+  var row=inp.parentElement;
+  if(!row||!row.contains(b))return;
+  var btns=row.querySelectorAll('button');
+  if(btns.length&&b===btns[btns.length-1])record(inp.value);
+},true);
+function ensureHistBtn(){
+  var ov=findAiOverlay();
+  if(!ov)return;
+  if(ov.querySelector('#ai-hist-btn'))return;
+  var btn=document.createElement('button');
+  btn.type='button';
+  btn.id='ai-hist-btn';
+  btn.textContent='기록';
+  btn.setAttribute('aria-label','AI 질문 기록 보기');
+  btn.addEventListener('click',function(e){
+    e.stopPropagation();
+    openHistory();
+  });
+  ov.appendChild(btn);
+}
+function openHistory(){
+  closeHistory();
+  histRoot=document.createElement('div');
+  histRoot.id='ai-hist-root';
+  histRoot.setAttribute('role','dialog');
+  histRoot.setAttribute('aria-label','AI 질문 기록');
+  var list=load();
+  var h='<div class="tm-wrap"><div class="tm-top"><button type="button" class="tm-back" data-ai-back aria-label="돌아가기"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m15 5-7 7 7 7"/></svg>선택</button>'+(list.length?'<button type="button" class="tm-refresh" data-ai-clear>전체 삭제</button>':'')+'</div>';
+  h+='<h1 class="tm-title">AI 질문 기록</h1>';
+  h+='<p style="margin-top:16px;font-size:15px;line-height:1.6;font-weight:500;color:#cdcdcd">물어본 질문과 그때 나온 답변을 저장해 둡니다. 이 기기에만 저장됩니다.</p>';
+  if(!list.length){
+    h+='<p style="margin-top:24px;font-size:15px;line-height:1.6;font-weight:500;color:#cdcdcd">저장된 질문이 아직 없습니다. AI 채팅에서 질문하면 여기에 쌓입니다.</p>';
+  }
+  list.forEach(function(item,idx){
+    h+='<div class="ai-hist-item"><div style="display:flex;align-items:baseline;gap:8px"><span class="ai-hist-q">'+esc(item.q)+'</span></div><p class="ai-hist-a">'+esc(item.a||'')+'</p><div style="display:flex;align-items:baseline;gap:12px;margin-top:10px"><span style="font-size:12px;font-weight:600;color:#8a8a8a">'+esc(fmtAt(item.at))+'</span><button type="button" class="cu-mini" data-ai-del="'+idx+'">삭제</button></div></div>';
+  });
+  h+='<footer class="tm-foot">© 2026 더써밋 석훈</footer></div>';
+  histRoot.innerHTML=h;
+  histRoot.addEventListener('click',function(e){
+    var back=e.target&&e.target.closest?e.target.closest('[data-ai-back]'):null;
+    if(back){closeHistory();return;}
+    var clear=e.target&&e.target.closest?e.target.closest('[data-ai-clear]'):null;
+    if(clear){save([]);openHistory();return;}
+    var del=e.target&&e.target.closest?e.target.closest('[data-ai-del]'):null;
+    if(del){
+      var idx=Number(del.getAttribute('data-ai-del'));
+      var l2=load();
+      if(!isNaN(idx)&&idx>=0&&idx<l2.length){l2.splice(idx,1);save(l2);}
+      openHistory();
+    }
+  });
+  document.body.appendChild(histRoot);
+}
+function closeHistory(){
+  if(histRoot&&histRoot.parentNode)histRoot.parentNode.removeChild(histRoot);
+  histRoot=null;
+}
+document.addEventListener('keydown',function(e){
+  if(e.key==='Escape'&&histRoot)closeHistory();
+});
+var raf=false;
+function schedule(){
+  if(raf)return;raf=true;
+  requestAnimationFrame(function(){raf=false;ensureHistBtn();});
+}
+var observer=new MutationObserver(schedule);
+observer.observe(document.body,{childList:true,subtree:true});
+schedule();
+})();
+</script>
+
+<script>
+/* AI 상담사 아바타 (사용자 제공 원본 사진, 노트북 없음) - 채팅 화면 위에 둥근 아바타로 띄우기.
+   AI 질문 채팅 첫 화면과 대화예시 스레드 모두 같은 메시지 목록을 쓰므로 둘 다 보인다.
+   GitHub 업로드 금지: 이 파일은 정적 주소버전 소스에만 반영한다. */
+(function(){
+var AVATAR='data:image/webp;base64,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';
+function build(){
+  var wrap=document.createElement('div');
+  wrap.setAttribute('data-ai-counselor-avatar','');
+  wrap.style.cssText='position:sticky;top:0;z-index:30;display:flex;flex-direction:column;align-items:center;gap:6px;padding:14px 0 12px;pointer-events:none;background:linear-gradient(to bottom,#000 78%,rgba(0,0,0,0));';
+  wrap.innerHTML='<img src="'+AVATAR+'" alt="\uB354\uC368\uBC0B AI \uC0C1\uB2F4\uC0AC" style="width:72px;height:72px;border-radius:50%;object-fit:cover;border:2px solid #2a2a2a;display:block;background:#fff"><span style="font-size:13px;font-weight:700;color:#fff">\uB354\uC368\uBC0B AI \uC0C1\uB2F4\uC0AC</span>';
+  return wrap;
+}
+function isChatOverlay(ov){
+  if(!ov)return false;
+  var t=ov.textContent||'';
+  /* AI 채팅 첫 화면과 대화예시 스레드 모두 예시 칩 3개를 그대로 갖고 있다.
+     스레드에는 'AI 상담사입니다' 인사 문구가 없어 칩 문구로 판별한다. */
+  return t.indexOf('\uB300\uD654\uC608\uC2DC')>-1 && t.indexOf('\uACE0\uAC1D \uC751\uB300 \uC608\uC2DC')>-1;
+}
+function findChatList(){
+  var ovs=document.querySelectorAll('div.fixed.inset-0');
+  for(var i=0;i<ovs.length;i++){
+    if(!isChatOverlay(ovs[i]))continue;
+    var list=ovs[i].querySelector('.overflow-y-auto');
+    if(list)return list;
+  }
+  return null;
+}
+function attach(){
+  /* React가 리렌더링 때 아바타 노드를 다른 목록(예: 홈 칩 행)으로 옮길 수 있다.
+     그래서 매번 위치를 검증한다: 채팅 목록 안에 없으면 지우고, 채팅이 닫혔으면 전부 지운다. */
+  var list=findChatList();
+  var avs=document.querySelectorAll('[data-ai-counselor-avatar]');
+  if(!list){
+    for(var k=0;k<avs.length;k++)avs[k].parentNode.removeChild(avs[k]);
+    return;
+  }
+  var inList=list.querySelector('[data-ai-counselor-avatar]');
+  for(var j=0;j<avs.length;j++){if(avs[j]!==inList)avs[j].parentNode.removeChild(avs[j]);}
+  if(!inList)list.insertBefore(build(),list.firstChild);
+}
+var raf=false;
+function schedule(){if(raf)return;raf=true;requestAnimationFrame(function(){raf=false;attach();});}
+var obs=new MutationObserver(schedule);
+if(document.body)obs.observe(document.body,{childList:true,subtree:true});
+schedule();
 })();
 </script>
 
