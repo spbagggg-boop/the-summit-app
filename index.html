@@ -1749,7 +1749,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
                   });
                   var lines = Object.keys(rowsMap).sort(function(a,b){ return b-a; }).map(function(y){
                     return rowsMap[y].sort(function(a,b){ return a.x-b.x; })
-                      .map(function(o){ return o.s; }).join(" ");
+                      .map(function(o){ return o.s.replace(/\\u0000/g, " "); }).join(" ");
                   });
                   allEntries = allEntries.concat(parsePdfLines(lines));
                 });
