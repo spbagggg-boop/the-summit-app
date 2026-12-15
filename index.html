@@ -215,6 +215,8 @@ html.pc-work .pc-chat-input{grid-column:1;grid-row:4}
 html.pc-work .pc-chat-input>div{max-width:780px;margin-inline:auto}
 /* --- 팀 실적 대시보드: 사이드바만큼 비우고 넓게, 순위 표 형태 --- */
 html.pc-work #tm-root{left:248px;z-index:40}
+/* --- 고객관리: 팀과 같은 방식으로 사이드바만큼 비우기 (원래 z-index:9999로 사이드바를 덮었음) --- */
+html.pc-work #cu-root{left:248px;z-index:40}
 html.pc-work .tm-wrap{max-width:1120px;padding:0 48px 64px}
 html.pc-work .tm-rank{display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:16px}
 html.pc-work .tm-input{max-width:640px}
@@ -225,6 +227,10 @@ html.pc-work .pc-disclosure{left:248px;z-index:40}
 /* JS 태깅이 늦거나 실패해도 잘리지 않게 CSS만으로 오버레이를 사이드바만큼 비우기 */
 html.pc-work div.fixed.inset-0:has(iframe[title="고지의무분석기"]){left:248px;z-index:40}
 html.pc-work div.fixed.inset-0:has(.chat-bubble-chip){left:248px;right:0;width:auto;max-width:none;z-index:40}
+/* 채팅: 예시 칩이 아직 DOM에 없을 때(처음 열었을 때)도 사이드바만큼 비우기 — 입력창 placeholder로 판별 */
+html.pc-work div.fixed.inset-0:has(input[placeholder="메시지 입력"]){left:248px;right:0;width:auto;max-width:none;z-index:40}
+/* 채팅 기록 버튼: PC에서 헤더 px-4가 32px로 넓어져 세줄 아이콘과 5px 겹치므로 왼쪽으로 */
+html.pc-work #ai-hist-btn{right:80px}
 html.pc-work .pc-nav button:focus-visible{outline:2px solid #FFDB00;outline-offset:2px}
 html.pc-work .max-w-\[320px\]{max-width:400px}
 </style>
