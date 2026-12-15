@@ -3511,9 +3511,8 @@ function build(){
 function isChatOverlay(ov){
   if(!ov)return false;
   var t=ov.textContent||'';
-  /* AI 채팅 첫 화면과 대화예시 스레드 모두 예시 칩 3개를 그대로 갖고 있다.
-     스레드에는 'AI 상담사입니다' 인사 문구가 없어 칩 문구로 판별한다. */
-  return t.indexOf('\uB300\uD654\uC608\uC2DC')>-1 && t.indexOf('\uACE0\uAC1D \uC751\uB300 \uC608\uC2DC')>-1;
+  /* AI 채팅(상담사 인사 문구 있음)에만 아바타를 띄운다. 대화예시 스레드에는 인사 문구가 없어 붙지 않는다. */
+  return t.indexOf('AI 상담사입니다')>-1;
 }
 function findChatList(){
   var ovs=document.querySelectorAll('div.fixed.inset-0');
