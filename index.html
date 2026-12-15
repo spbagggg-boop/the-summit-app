@@ -1684,8 +1684,10 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
   function parsePdfLines(lines){
     var entries = [];
     lines.forEach(function(line){
+      line = line.replace(/([A-Z]\\d{2})\\s+(\\d{1,2})/g, "$1.$2");
       var date = toDateStr(line);
       if(!date) return;
+      if(/조회기간|발급일|출력일|건강보험심사평가원/.test(line)) return;
       var code = findCode(line);
       var rest = line.replace(/(\\d{4})[-./년\\s]+(\\d{1,2})[-./월\\s]+(\\d{1,2})일?/g," ");
       if(code) rest = rest.replace(code, " ");
@@ -1711,6 +1713,15 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
       var name = (chunks[0] || "").replace(/^(입원|외래|수술|투약|조제|검사)\\s*/,"").trim();
       DEPTS.slice().sort(function(a,b){ return b.length-a.length; }).forEach(function(d){ name = name.replace(d, " ").trim(); });
       name = name.replace(/(^|\\s)(입원|외래|투약|조제|검사)(?=\\s|$)/g," ").replace(/\\s+/g," ").trim();
+      if(code){
+        var after = line.slice(line.toUpperCase().indexOf(code) + code.length);
+        after = after.replace(/(\\d{4})[-./년\\s]+(\\d{1,2})[-./월\\s]+(\\d{1,2})일?/g," ");
+        DEPTS.slice().sort(function(a,b){ return b.length-a.length; }).forEach(function(d){ after = after.split(d).join(" "); });
+        after = after.replace(/(^|\\s)(입원|외래|투약|조제|검사|수술)(?=\\s|$)/g," ")
+          .replace(/[0-9]+/g," ").replace(/[^가-힣\\s]/g," ").replace(/\\s+/g," ").trim();
+        var afterChunks = after.split(" ").filter(function(s){ return s.length>=2 && !looksLikeOrg(s); });
+        if(afterChunks.length) name = afterChunks.join(" ");
+      }
       if(!name || name.length<2) return;
       entries.push({
         name:name, code:code, dept:dept, date:date, end:"", form:form,
@@ -1749,7 +1760,7 @@ var o=[];var l=Array.isArray(e);for(f=n.s.c;f<=n.e.c;++f)s[f]=ya(f);for(var c=n.
                   });
                   var lines = Object.keys(rowsMap).sort(function(a,b){ return b-a; }).map(function(y){
                     return rowsMap[y].sort(function(a,b){ return a.x-b.x; })
-                      .map(function(o){ return o.s.replace(/\\u0000/g, " "); }).join(" ");
+                      .map(function(o){ return o.s.replace(/\\u0000/g, " "); }).join("");
                   });
                   allEntries = allEntries.concat(parsePdfLines(lines));
                 });
